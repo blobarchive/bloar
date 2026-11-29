@@ -3,11 +3,9 @@ package upstream
 import (
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -109,8 +107,15 @@ func (b *BlockClient) FinalizedHeader(ctx context.Context) (header BeaconHeader,
 func (b *BlockClient) finalizedHeader(ctx context.Context, requireRoot bool) (header BeaconHeader, ok bool, err error) {
 	const path = "/eth/v1/beacon/headers/finalized"
 	out, err := getJSONValidated(ctx, b.c, path, metaBodyCeiling, func(out *finalizedHeaderDTO) error {
-		// All three flags must be explicitly present. Missing or null is a malformed
-		// answer whichever the node's state, so it is checked before the wait split.
+		// All three flags must be well-formed and explicitly present. Malformed,
+		// missing, or null is a malformed answer whichever the node's state, so it is
+		// checked before the wait split.
+		if err := requireWellFormedFlags(path,
+			namedFlag{"execution_optimistic", out.ExecutionOptimistic},
+			namedFlag{"finalized", out.Finalized},
+			namedFlag{"data.canonical", out.Data.Canonical}); err != nil {
+			return err
+		}
 		if err := requirePresentBool(path, "execution_optimistic", out.ExecutionOptimistic); err != nil {
 			return err
 		}
@@ -200,6 +205,12 @@ func (b *BlockClient) canonicalHeader(ctx context.Context, id string, requireExi
 	path := "/eth/v1/beacon/headers/" + id
 	start := time.Now()
 	out, err := getJSONValidated(ctx, b.c, path, metaBodyCeiling, func(out *slotHeaderDTO) error {
+		if err := requireWellFormedFlags(path,
+			namedFlag{"execution_optimistic", out.ExecutionOptimistic},
+			namedFlag{"finalized", out.Finalized},
+			namedFlag{"data.canonical", out.Data.Canonical}); err != nil {
+			return err
+		}
 		if err := requirePresentBool(path, "execution_optimistic", out.ExecutionOptimistic); err != nil {
 			return err
 		}
@@ -320,6 +331,11 @@ func (b *BlockClient) commitments(ctx context.Context, path string, requireFinal
 		// execution_optimistic and finalized; it has no canonical) must attest a
 		// finalized, non-optimistic block. Missing, null, or an unsafe value is the
 		// node contradicting the bound -- retried, never used to derive versioned hashes.
+		if err := requireWellFormedFlags(path,
+			namedFlag{"execution_optimistic", out.ExecutionOptimistic},
+			namedFlag{"finalized", out.Finalized}); err != nil {
+			return err
+		}
 		if requireFinalized {
 			if err := requireFinalizedRead(path, out.ExecutionOptimistic, out.Finalized, nil); err != nil {
 				return err
@@ -449,11 +465,41 @@ type blindedBlockDTO struct {
 	} `json:"data"`
 }
 
+// namedFlag pairs a decoded flag with the field path an error names.
+type namedFlag struct {
+	field string
+	flag  optionalBool
+}
+
+// requireWellFormedFlags rejects a response in which any present flag is neither
+// a boolean nor null. It runs before any flag's value is interpreted: a malformed
+// flag makes the whole answer malformed, so it takes precedence over every
+// value-dependent outcome -- notably the typed optimistic-payload condition,
+// which callers handle differently after retries -- exactly as a decode-time
+// rejection would. Missing and null flags are left to the per-flag checks, whose
+// ordering relative to the optimistic case is part of each read's contract.
+func requireWellFormedFlags(path string, flags ...namedFlag) error {
+	for _, f := range flags {
+		if f.flag.Malformed != "" {
+			return malformedFlagError(path, f.field, f.flag)
+		}
+	}
+	return nil
+}
+
+func malformedFlagError(path, field string, b optionalBool) error {
+	return fmt.Errorf("upstream: %s: response field %s is %s, not a JSON boolean; a trusted read depends on its "+
+		"value, so the answer is malformed", path, field, b.Malformed)
+}
+
 // requirePresentBool checks that a beacon-API boolean the caller depends on is
 // explicitly present -- not absent, not null. A trusted read cannot let a missing
 // flag collapse to a permissive zero value, so a gap here is a malformed answer, not
 // a default.
 func requirePresentBool(path, field string, b optionalBool) error {
+	if b.Malformed != "" {
+		return malformedFlagError(path, field, b)
+	}
 	if !b.Present || b.Null {
 		return fmt.Errorf("upstream: %s: response omits %s; the beacon-API contract requires it and a trusted read "+
 			"depends on its value, so a missing or null flag is a malformed answer, not a permitted default", path, field)
@@ -480,8 +526,16 @@ func requireSafeBool(path, field string, b optionalBool, want bool) error {
 // attest it non-optimistic and finalized, and, for a header (which carries the
 // field), canonical. canon is nil for a response type with no canonical member (the
 // blinded block, per blinded_block.yaml). Any flag absent, null, or unsafe is the
-// node contradicting the bound it already gave, wrapped by the caller as retryable.
+// node contradicting the bound it already gave, wrapped by the caller as retryable;
+// a malformed flag is rejected before any of those, including the optimistic case.
 func requireFinalizedRead(path string, eo, fin optionalBool, canon *optionalBool) error {
+	flags := []namedFlag{{"execution_optimistic", eo}, {"finalized", fin}}
+	if canon != nil {
+		flags = append(flags, namedFlag{"data.canonical", *canon})
+	}
+	if err := requireWellFormedFlags(path, flags...); err != nil {
+		return err
+	}
 	if err := requirePresentBool(path, "execution_optimistic", eo); err != nil {
 		return err
 	}
@@ -505,17 +559,33 @@ func requireFinalizedRead(path string, eo, fin optionalBool, canon *optionalBool
 	return nil
 }
 
-// optionalBool distinguishes a JSON boolean field's three inhabited states --
-// absent, present-and-null, present-and-set -- for a coverage-bearing flag whose
-// meaning turns on presence: FinalizedSlot's execution_optimistic, where absent or
-// null must fail closed rather than collapse to false. encoding/json
-// invokes UnmarshalJSON only when the key is present, including for an explicit
-// null, so an untouched zero value is exactly "absent".
+// optionalBool distinguishes a JSON boolean field's inhabited states -- absent,
+// present-and-null, present-and-set, and present-but-not-a-boolean -- for a
+// coverage-bearing flag whose meaning turns on presence: FinalizedSlot's
+// execution_optimistic, where absent or null must fail closed rather than
+// collapse to false. encoding/json invokes UnmarshalJSON only when the key is
+// present, including for an explicit null, so an untouched zero value is
+// exactly "absent".
+//
+// A non-boolean value is recorded rather than returned as a decode error. One
+// method decodes every flag, and encoding/json does not reliably attach the
+// struct field path to an error returned from an Unmarshaler, so the validators
+// -- which every read of a flag goes through, and which are given the field's
+// name -- report which flag was malformed. Each read checks every flag with
+// requireWellFormedFlags before interpreting any value, so a malformed flag
+// still fails the read ahead of every other outcome, as a decode error did.
 type optionalBool struct {
 	Present bool
 	Null    bool
 	Value   bool
+	// Malformed is the (bounded) JSON text of a present value that is neither a
+	// boolean nor null; empty otherwise.
+	Malformed string
 }
+
+// maxMalformedFlagText bounds how much of a malformed flag's JSON text an error
+// quotes, so a hostile or broken upstream cannot inflate log lines.
+const maxMalformedFlagText = 32
 
 func (o *optionalBool) UnmarshalJSON(b []byte) error {
 	o.Present = true
@@ -527,11 +597,11 @@ func (o *optionalBool) UnmarshalJSON(b []byte) error {
 	case "false":
 		o.Value = false
 	default:
-		// An UnmarshalTypeError so encoding/json fills in the struct field path: the
-		// message then names the actual malformed flag (finalized, data.canonical, ...)
-		// rather than a shared hardcoded field name, since this one method decodes all
-		// three. It fails closed either way; this is observability.
-		return &json.UnmarshalTypeError{Value: string(b), Type: reflect.TypeFor[bool]()}
+		text := string(b)
+		if len(text) > maxMalformedFlagText {
+			text = text[:maxMalformedFlagText] + "..."
+		}
+		o.Malformed = text
 	}
 	return nil
 }

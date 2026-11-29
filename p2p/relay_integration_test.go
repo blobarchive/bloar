@@ -23,7 +23,7 @@ import (
 	"github.com/blobarchive/bloar/schema"
 )
 
-// TestRelayServiceFollowsObservedReachability verifies go-libp2p v0.48's
+// TestRelayServiceFollowsObservedReachability verifies go-libp2p v0.52's
 // service-manager behavior rather than assuming EnableRelayService means an
 // always-on public relay. Bloar never adds ForceReachabilityPublic itself.
 func TestRelayServiceFollowsObservedReachability(t *testing.T) {
@@ -103,7 +103,7 @@ func TestRelayAutoRelayMetricsAndShutdown(t *testing.T) {
 	waitRelayTestCondition(t, 10*time.Second, "static AutoRelay reservation", func() bool {
 		// AutoRelay protects a connection only after client.Reserve succeeds.
 		// The loopback relay cannot become an advertised circuit address because
-		// v0.48 correctly filters private relay addresses, so the protection tag
+		// v0.52 correctly filters private relay addresses, so the protection tag
 		// is the deterministic reservation proof in this hermetic test.
 		return privateHost.ConnManager().IsProtected(relayHost.ID(), "autorelay")
 	})
@@ -120,7 +120,7 @@ func TestRelayAutoRelayMetricsAndShutdown(t *testing.T) {
 		"libp2p_relaysvc_status",
 		"libp2p_autorelay_status",
 		// The direct-dial CounterVec is absent until its first observation;
-		// v0.48 preinitializes the bounded outcome label set at construction.
+		// v0.52 preinitializes the bounded outcome label set at construction.
 		"libp2p_holepunch_outcomes_total",
 	} {
 		if _, ok := names[name]; !ok {

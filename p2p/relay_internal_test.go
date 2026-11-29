@@ -65,7 +65,7 @@ func TestRelayOptionPlanHasExplicitDisabledAndNoCandidateModes(t *testing.T) {
 	}
 
 	// AutoRelay tuning without candidates is also inert rather than installing
-	// an AutoRelay instance with no peer source (which libp2p v0.48 panics on).
+	// an AutoRelay instance with no peer source (which libp2p v0.52 panics on).
 	opts, err = RelayOptions(RelayConfig{AutoRelay: AutoRelayConfig{Backoff: -time.Second}})
 	if err != nil {
 		t.Fatalf("inactive AutoRelay tuning was validated despite no candidates: %v", err)

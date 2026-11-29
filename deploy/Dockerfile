@@ -17,7 +17,7 @@
 #     docker run --entrypoint /bloar-kubo-replica bloar:dev -config /etc/bloar/kubo-replica.yaml
 #     docker run --entrypoint /bloar-swarm-inspect bloar:dev -help
 
-FROM --platform=$BUILDPLATFORM golang:1.26@sha256:3aff6657219a4d9c14e27fb1d8976c49c29fddb70ba835014f477e1c70636647 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666 AS build
 
 ARG VCS_REF
 ARG MODULE_PATH
@@ -96,7 +96,7 @@ RUN --mount=type=secret,id=vcs_snapshot,required=true \
 # two narrow writable paths (/var/lib/bloar-edge and /run/bloar-edge). Reusing
 # the monolith stage would cause Docker to create writable anonymous volumes
 # around the read-only child mount.
-FROM gcr.io/distroless/static-debian12@sha256:d093aa3e30dbadd3efe1310db061a14da60299baff8450a17fe0ccc514a16639 AS edge
+FROM gcr.io/distroless/static-debian12@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2 AS edge
 
 ARG VCS_REF
 ARG BUILD_DATE
@@ -119,7 +119,7 @@ CMD ["-config", "/etc/bloar/edge.yaml"]
 # talk to beacon nodes and L1 RPCs over TLS, and a follower polls an archive over
 # HTTPS), /etc/passwd with a nonroot user, and tzdata. Scratch would mean
 # carrying all three by hand.
-FROM gcr.io/distroless/static-debian12@sha256:d093aa3e30dbadd3efe1310db061a14da60299baff8450a17fe0ccc514a16639 AS bloar
+FROM gcr.io/distroless/static-debian12@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2 AS bloar
 
 ARG VCS_REF
 ARG BUILD_DATE

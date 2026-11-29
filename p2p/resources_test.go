@@ -245,7 +245,7 @@ func TestHostLibp2pMetricsUseConfiguredRegistererWithBoundedGlobalException(t *t
 	if !containsMetricPrefix(globalAfter, "libp2p_eventbus_") {
 		t.Fatal("AutoNATv2 auxiliary eventbus metrics are absent from the process registry")
 	}
-	// Libp2p v0.48 does not forward the parent registerer to AutoNATv2's
+	// Libp2p v0.52 does not forward the parent registerer to AutoNATv2's
 	// auxiliary event bus. Accept precisely its fixed collector set; every
 	// supported collector remains private (or disabled) and no process-global
 	// registerer substitution is used to hide this upstream limitation.

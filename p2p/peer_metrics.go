@@ -34,12 +34,14 @@ type peerMetricCell struct {
 // state instead of incrementing/decrementing counters that can drift when a
 // peer has multiple connections or notifications arrive out of order.
 //
-// This snapshot is safe on the pinned go-libp2p v0.48 notification path:
-// Swarm.addConn releases its conns lock before Connected, and Conn.doClose
-// removes the connection (and releases that lock) before Disconnected.
-// notifyAll itself holds only the independent notifiee read lock; Conns and
-// Connectedness take only the conns read lock. Thus neither lookup tries to
-// reacquire a lock held by its callback's caller.
+// This snapshot is safe on the pinned go-libp2p v0.52 notification path:
+// Swarm.addConn releases its conns lock before its connection-events emitter
+// runs Connected, and Conn.doClose removes the connection (and releases that
+// lock) before it dispatches Disconnected from a separate goroutine. The
+// emitter invokes both callbacks outside its own locks, and notifyAll holds
+// only the independent notifiee read lock; Conns and Connectedness take only
+// the conns read lock. Thus neither lookup tries to reacquire a lock held by
+// its callback's caller.
 //
 // The callback never calls StopNotify or closes a connection. close first
 // unregisters (waiting for in-flight callbacks), then takes mu and zeros the

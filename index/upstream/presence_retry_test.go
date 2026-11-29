@@ -448,10 +448,11 @@ func TestFinalizedDecodeErrorDoesNotSynthesizeBound(t *testing.T) {
 	})
 }
 
-// TestMalformedFlagErrorNamesItsField pins the optionalBool field-path polish:
-// a malformed value for any of the three flags produces a decode error that names
-// THAT flag, not a shared hardcoded field. One optionalBool method decodes all three,
-// so the field name comes from encoding/json's struct-field context, not the method.
+// TestMalformedFlagErrorNamesItsField pins that a non-boolean value for any of
+// the three flags fails the read with an error naming THAT flag's full path and
+// quoting the offending value, not a shared hardcoded field. One optionalBool
+// method decodes all three, so the name comes from the validator that reads
+// each flag rather than from the decoder.
 func TestMalformedFlagErrorNamesItsField(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -459,7 +460,7 @@ func TestMalformedFlagErrorNamesItsField(t *testing.T) {
 		field string
 	}{
 		{"finalized", `{"execution_optimistic":false,"finalized":"bad","data":{"canonical":true,"header":{"message":{"slot":"1"}}}}`, "finalized"},
-		{"canonical", `{"execution_optimistic":false,"finalized":true,"data":{"canonical":"bad","header":{"message":{"slot":"1"}}}}`, "canonical"},
+		{"canonical", `{"execution_optimistic":false,"finalized":true,"data":{"canonical":"bad","header":{"message":{"slot":"1"}}}}`, "data.canonical"},
 		{"execution_optimistic", `{"execution_optimistic":"bad","finalized":true,"data":{"canonical":true,"header":{"message":{"slot":"1"}}}}`, "execution_optimistic"},
 	}
 	for _, tc := range cases {
@@ -477,10 +478,10 @@ func TestMalformedFlagErrorNamesItsField(t *testing.T) {
 			if ferr == nil {
 				t.Fatal("FinalizedSlot accepted a malformed flag value")
 			}
-			// The dot prefix keeps the field a distinct path segment, so a match cannot
-			// be the DTO's own name (finalizedHeaderDTO contains "finalized").
-			if !strings.Contains(ferr.Error(), "."+tc.field) {
-				t.Errorf("error %q does not name the malformed field %q", ferr.Error(), tc.field)
+			// The whole phrase is matched, so neither the request path nor any type
+			// name containing "finalized" can satisfy it.
+			if want := `field ` + tc.field + ` is "bad"`; !strings.Contains(ferr.Error(), want) {
+				t.Errorf("error %q does not name the malformed field: want it to contain %q", ferr.Error(), want)
 			}
 		})
 	}

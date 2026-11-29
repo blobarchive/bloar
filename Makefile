@@ -1,7 +1,7 @@
 GO ?= go
 GO_TOOLCHAIN ?= $(shell awk '$$1 == "toolchain" { print $$2; exit }' go.mod)
-STATICCHECK_VERSION ?= 2026.1
-GOVULNCHECK_VERSION ?= v1.6.0
+STATICCHECK_VERSION ?= 2026.2.2
+GOVULNCHECK_VERSION ?= v1.10.0
 DOCKER ?= docker
 IMAGE ?= bloar:dev
 VCS_REF ?= $(shell git rev-parse --verify HEAD 2>/dev/null)
@@ -41,9 +41,9 @@ conformance:
 	cd conformance && $(GO) test ./...
 
 dependency-check:
-	@test "$$($(GO) list -m -f '{{.Version}}' github.com/quic-go/quic-go)" = "v0.60.0"
+	@test "$$($(GO) list -m -f '{{.Version}}' github.com/quic-go/quic-go)" = "v0.64.1"
 	@cd conformance && \
-		test "$$($(GO) list -m -f '{{.Version}}' github.com/quic-go/quic-go)" = "v0.60.0"
+		test "$$($(GO) list -m -f '{{.Version}}' github.com/quic-go/quic-go)" = "v0.64.1"
 
 vulncheck:
 	./scripts/govulncheck-gate.sh $(GOVULNCHECK_VERSION)

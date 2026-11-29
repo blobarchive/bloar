@@ -702,7 +702,7 @@ Boxo outbound envelope before the network write, so it is attempted/scheduled
 payload—not delivery acknowledgement or proof of serve-back.
 
 Supported libp2p collectors register only with Bloar's private Prometheus
-registry (or are disabled when metrics are off). With pinned go-libp2p v0.48,
+registry (or are disabled when metrics are off). With pinned go-libp2p v0.52,
 AutoNATv2's auxiliary blank host still registers exactly five
 `libp2p_eventbus_*` collectors in the process default registry because upstream
 exposes no registerer/disable seam there. Bloar never swaps

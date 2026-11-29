@@ -65,9 +65,10 @@ func newDHT(ctx context.Context, h *Host, bootstrap []peer.AddrInfo, profile ...
 	if h == nil {
 		return nil, errors.New("p2p: NewDHT needs a host")
 	}
-	// WithoutCancel for the reason Host and Exchange have their own lifetimes:
-	// this is closed in order at shutdown, not cancelled out from under the
-	// publisher that is still using it.
+	// The DHT has its own lifetime, as Host and Exchange do: it runs until it
+	// is closed in order at shutdown, not cancelled out from under the
+	// publisher that is still using it. dht.New takes no context for that
+	// reason, and bootstrap uses WithoutCancel for the same one.
 	options := []dht.Option{
 		dht.Mode(dht.ModeAuto),
 		// The default validator already registers boxo's ipns.Validator for the
@@ -77,7 +78,7 @@ func newDHT(ctx context.Context, h *Host, bootstrap []peer.AddrInfo, profile ...
 		dht.BootstrapPeers(bootstrap...),
 	}
 	options = append(options, profile...)
-	d, err := dht.New(context.WithoutCancel(ctx), h.Libp2p(), options...)
+	d, err := dht.New(h.Libp2p(), options...)
 	if err != nil {
 		return nil, fmt.Errorf("p2p: building DHT: %w", err)
 	}
