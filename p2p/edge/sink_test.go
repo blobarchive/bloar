@@ -622,6 +622,41 @@ func TestUnixClientReceivesStructuredStageBeforeOuterDeadline(t *testing.T) {
 	}
 }
 
+func TestUnixClientPreservesAcknowledgementQuorumFailureContract(t *testing.T) {
+	fixture := newFixture(t)
+	provider := newRoute()
+	publisher := &quorumFailurePublisher{err: &p2p.PublicationQuorumError{
+		Attempted: 8, Acknowledged: 2, Quorum: 5,
+	}}
+	sink := fixture.newSinkWith(
+		t, provider, publisher, fixture.docs, fixture.stateFile, edge.DefaultTransactionTimeout, metrics.New(),
+	)
+	socket := serveUnixSink(t, sink)
+	policy, err := edge.NewClientPolicy(edge.ClientConfig{Socket: socket})
+	if err != nil {
+		t.Fatal(err)
+	}
+	document, record := fixture.publication(t, 1, 1, "all")
+	block, err := p2p.NewDocumentBlock(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit, err := policy.Prepare(t.Context(), block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = commit(t.Context(), fixture.name, record)
+	var stageErr *p2p.PublicationStageError
+	if !errors.As(err, &stageErr) || stageErr.Stage != p2p.PublicationStagePutRecord ||
+		!strings.Contains(err.Error(), "HTTP 422") ||
+		!strings.Contains(err.Error(), "acknowledged by 2 of 8 attempted peers; quorum is 5") {
+		t.Fatalf("quorum failure = %v, want bounded 422 put_record diagnostics", err)
+	}
+	if !sink.HasState() || sink.Ready() {
+		t.Fatalf("sub-quorum durable floor/ready = %t/%t, want true/false", sink.HasState(), sink.Ready())
+	}
+}
+
 func TestUnixClientAndEdgeRefuseTransactionBudgetDriftBeforeMutation(t *testing.T) {
 	fixture := newFixture(t)
 	mx := metrics.New()
@@ -1329,7 +1364,7 @@ func (f *fixture) newSink(t *testing.T, route *eventRoute, docs *p2p.DocBlocksto
 func (f *fixture) newSinkWith(
 	t *testing.T,
 	provider p2p.DocumentProvider,
-	valueRouting routing.ValueStore,
+	valueRouting edge.RecordPublisher,
 	docs *p2p.DocBlockstore,
 	state string,
 	transactionTimeout time.Duration,
@@ -1341,7 +1376,7 @@ func (f *fixture) newSinkWith(
 func (f *fixture) newSinkWithPointers(
 	t *testing.T,
 	provider p2p.DocumentProvider,
-	valueRouting routing.ValueStore,
+	valueRouting edge.RecordPublisher,
 	docs *p2p.DocBlockstore,
 	state string,
 	transactionTimeout time.Duration,
@@ -1365,7 +1400,7 @@ func (f *fixture) newSinkWithPointers(
 func (f *fixture) newSinkWithDiagnostics(
 	t *testing.T,
 	provider p2p.DocumentProvider,
-	valueRouting routing.ValueStore,
+	valueRouting edge.RecordPublisher,
 	docs *p2p.DocBlockstore,
 	state string,
 	transactionTimeout time.Duration,
@@ -1660,6 +1695,12 @@ type eventRoute struct {
 	events     []string
 	provideErr error
 	putErr     error
+}
+
+type quorumFailurePublisher struct{ err error }
+
+func (p *quorumFailurePublisher) PutValue(context.Context, string, []byte, ...routing.Option) error {
+	return p.err
 }
 
 type contextInspectRoute struct {

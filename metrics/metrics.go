@@ -129,6 +129,23 @@ const (
 	EdgeDHTLookupTerminationCompleted  = "completed"
 )
 
+// Direct acknowledged IPNS publication uses two closed outcome sets. They are
+// duplicated at this package boundary deliberately: metrics validates every
+// label without importing the p2p package that already depends on metrics.
+const (
+	EdgeIPNSPeerLookupComplete = "complete"
+	EdgeIPNSPeerLookupPartial  = "partial"
+	EdgeIPNSPeerLookupError    = "error"
+
+	EdgeIPNSAckQuorum          = "quorum"
+	EdgeIPNSAckZero            = "zero_ack"
+	EdgeIPNSAckSubQuorum       = "sub_quorum"
+	EdgeIPNSAckPeerUnderflow   = "peer_underflow"
+	EdgeIPNSAckLookupError     = "lookup_error"
+	EdgeIPNSAckBudgetError     = "budget_error"
+	EdgeIPNSAckValidationError = "validation_error"
+)
+
 // IPNS publication stages. The publisher completes these in order: the exact
 // document CID is provided before the IPNS record is put.
 const (
@@ -435,6 +452,25 @@ type Metrics struct {
 	edgeDHTLookupTerminated *prometheus.CounterVec
 	edgeDHTLookupLast       *prometheus.GaugeVec
 	edgeDHTLookupWaiting    *prometheus.GaugeVec
+	edgeIPNSPeerLookup      *prometheus.CounterVec
+	edgeIPNSLookupDuration  *prometheus.HistogramVec
+	edgeIPNSLookupReturned  prometheus.Histogram
+	edgeIPNSLookupSelected  prometheus.Histogram
+	edgeIPNSHarvestActive   prometheus.Gauge
+	edgeIPNSHarvestAge      prometheus.Gauge
+	edgeIPNSHarvestFinished *prometheus.CounterVec
+	edgeIPNSHarvestDuration *prometheus.HistogramVec
+	edgeIPNSHarvestReturned prometheus.Histogram
+	edgeIPNSHarvestTimeouts prometheus.Counter
+	edgeIPNSHarvestBusy     prometheus.Counter
+	edgeIPNSAckPublications *prometheus.CounterVec
+	edgeIPNSAckSelected     prometheus.Histogram
+	edgeIPNSAckAttempts     prometheus.Counter
+	edgeIPNSAcks            prometheus.Counter
+	edgeIPNSAckFailures     prometheus.Counter
+	edgeIPNSAckCount        prometheus.Histogram
+	edgeIPNSAckRatio        prometheus.Histogram
+	edgeIPNSAckQuorum       prometheus.Gauge
 	followPolls             *prometheus.CounterVec
 	followAdmissionDuration *prometheus.HistogramVec
 	followAdmissionLastOK   prometheus.Gauge
@@ -860,6 +896,95 @@ func New() *Metrics {
 		"Exact number of lookup peers still waiting when the most recent logical go-libp2p lookup termination was "+
 			"observed inside the given publication stage. Every closed stage/reason series is materialized at zero.",
 		"stage", "reason")
+	m.edgeIPNSPeerLookup = counter("edge_ipns_peer_lookup_total",
+		"Live closest-peer lookups completed by closed outcome. Partial means the bounded lookup returned enough peers with its child-context error; identities and the routing key are never labels.",
+		"outcome")
+	m.edgeIPNSLookupDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: namespace,
+		Name:      "edge_ipns_peer_lookup_duration_seconds",
+		Help:      "Duration of per-publication closest-peer lookups by closed outcome.",
+		Buckets:   []float64{.1, .25, .5, 1, 2.5, 5, 10, 20, 40, 60, 75, 90},
+	}, []string{"outcome"})
+	m.edgeIPNSLookupReturned = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Namespace: namespace,
+		Name:      "edge_ipns_peer_lookup_returned_peers",
+		Help:      "Unique nonempty non-self peers returned by each bounded live closest-peer lookup.",
+		Buckets:   []float64{0, 1, 2, 3, 4, 5, 8, 10, 12, 16, 20, 24, 32},
+	})
+	m.edgeIPNSLookupSelected = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Namespace: namespace,
+		Name:      "edge_ipns_peer_lookup_selected_peers",
+		Help:      "Peers deterministically selected from each bounded live closest-peer lookup; accepted fanout requires exactly 20.",
+		Buckets:   []float64{0, 1, 2, 3, 4, 5, 8, 10, 12, 16, 20},
+	})
+	m.edgeIPNSHarvestActive = prometheus.NewGauge(prometheus.GaugeOpts(factory(prometheus.Opts{
+		Name: "edge_ipns_peer_lookup_harvest_active",
+		Help: "Whether one underlying closest-peer harvest goroutine is active. The sender-scoped gate constrains this to 0 or 1.",
+	})))
+	m.edgeIPNSHarvestAge = prometheus.NewGauge(prometheus.GaugeOpts(factory(prometheus.Opts{
+		Name: "edge_ipns_peer_lookup_harvest_active_age_seconds",
+		Help: "Last observed age of the active closest-peer harvest; zero when none is active. Busy retries refresh a stuck harvest's age.",
+	})))
+	m.edgeIPNSHarvestFinished = counter("edge_ipns_peer_lookup_harvest_completions_total",
+		"Underlying closest-peer harvest goroutine exits by closed outcome, including exits after their transaction already failed.",
+		"outcome")
+	m.edgeIPNSHarvestDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: namespace,
+		Name:      "edge_ipns_peer_lookup_harvest_duration_seconds",
+		Help:      "Actual lifetime of underlying closest-peer harvest goroutines by closed outcome.",
+		Buckets:   []float64{.1, .25, .5, 1, 2.5, 5, 10, 20, 40, 60, 75, 90, 120, 180},
+	}, []string{"outcome"})
+	m.edgeIPNSHarvestReturned = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Namespace: namespace,
+		Name:      "edge_ipns_peer_lookup_harvest_returned_peers",
+		Help:      "Unique nonempty non-self peers returned when the underlying harvest goroutine actually exits.",
+		Buckets:   []float64{0, 1, 2, 3, 4, 5, 8, 10, 12, 16, 20, 24, 32},
+	})
+	m.edgeIPNSHarvestTimeouts = prometheus.NewCounter(prometheus.CounterOpts(factory(prometheus.Opts{
+		Name: "edge_ipns_peer_lookup_harvest_timeouts_total",
+		Help: "Closest-peer attempts whose outer harvest bound expired before the underlying lookup returned.",
+	})))
+	m.edgeIPNSHarvestBusy = prometheus.NewCounter(prometheus.CounterOpts(factory(prometheus.Opts{
+		Name: "edge_ipns_peer_lookup_harvest_busy_rejections_total",
+		Help: "Publication attempts rejected because a prior timed-out closest-peer harvest was still alive.",
+	})))
+	m.edgeIPNSAckPublications = counter("edge_ipns_acknowledged_publications_total",
+		"Direct IPNS publication attempts completed by closed quorum outcome. Only validated remote echo responses count as acknowledgements.",
+		"outcome")
+	m.edgeIPNSAckSelected = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Namespace: namespace,
+		Name:      "edge_ipns_acknowledged_publication_selected_peers",
+		Help:      "Peers selected for each direct IPNS publication attempt.",
+		Buckets:   []float64{0, 1, 2, 3, 4, 5, 8, 10, 12, 16, 20, 24, 32},
+	})
+	m.edgeIPNSAckAttempts = prometheus.NewCounter(prometheus.CounterOpts(factory(prometheus.Opts{
+		Name: "edge_ipns_acknowledged_publication_rpc_attempts_total",
+		Help: "Direct IPNS record RPCs attempted from each bounded live closest-peer result. This is intent, not acceptance.",
+	})))
+	m.edgeIPNSAcks = prometheus.NewCounter(prometheus.CounterOpts(factory(prometheus.Opts{
+		Name: "edge_ipns_acknowledged_publication_validated_acks_total",
+		Help: "Direct IPNS record RPCs whose remote response echoed the submitted value and passed ProtocolMessenger validation.",
+	})))
+	m.edgeIPNSAckFailures = prometheus.NewCounter(prometheus.CounterOpts(factory(prometheus.Opts{
+		Name: "edge_ipns_acknowledged_publication_rpc_failures_total",
+		Help: "Direct IPNS record RPCs that did not return a validated echo acknowledgement.",
+	})))
+	m.edgeIPNSAckCount = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Namespace: namespace,
+		Name:      "edge_ipns_acknowledged_publication_ack_count",
+		Help:      "Validated echo acknowledgements per direct IPNS publication attempt. This per-attempt distribution is the primary soak evidence.",
+		Buckets:   []float64{0, 1, 2, 3, 4, 5, 8, 10, 12, 16, 20, 24, 32},
+	})
+	m.edgeIPNSAckRatio = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Namespace: namespace,
+		Name:      "edge_ipns_acknowledged_publication_ack_ratio",
+		Help:      "Validated echo acknowledgements divided by attempted direct record RPCs per publication; zero attempts record ratio zero.",
+		Buckets:   []float64{0, .1, .25, .5, .75, .9, 1},
+	})
+	m.edgeIPNSAckQuorum = prometheus.NewGauge(prometheus.GaugeOpts(factory(prometheus.Opts{
+		Name: "edge_ipns_acknowledged_publication_quorum",
+		Help: "Configured validated-acknowledgement quorum used by the most recent direct IPNS publication attempt.",
+	})))
 	m.followPolls = counter("follow_polls_total",
 		"Publication-document resolutions, by channel and outcome (spec 8, 11.3). Each poll asks every configured "+
 			"channel, so a follower on both contributes one sample to each. \"ok\" judges the document, not its "+
@@ -987,6 +1112,12 @@ func New() *Metrics {
 		m.edgeDHTRoutingPeers, m.edgeDHTRoutingSample,
 		m.edgeDHTQueryEvents, m.edgeDHTQueryEventLast,
 		m.edgeDHTLookupTerminated, m.edgeDHTLookupLast, m.edgeDHTLookupWaiting,
+		m.edgeIPNSPeerLookup, m.edgeIPNSLookupDuration, m.edgeIPNSLookupReturned, m.edgeIPNSLookupSelected,
+		m.edgeIPNSHarvestActive, m.edgeIPNSHarvestAge, m.edgeIPNSHarvestFinished,
+		m.edgeIPNSHarvestDuration, m.edgeIPNSHarvestReturned, m.edgeIPNSHarvestTimeouts, m.edgeIPNSHarvestBusy,
+		m.edgeIPNSAckPublications, m.edgeIPNSAckSelected,
+		m.edgeIPNSAckAttempts, m.edgeIPNSAcks, m.edgeIPNSAckFailures, m.edgeIPNSAckCount,
+		m.edgeIPNSAckRatio, m.edgeIPNSAckQuorum,
 		m.followPolls, m.followAdmissionDuration, m.followAdmissionLastOK,
 		m.followSyncDuration, m.followSyncLastOK, m.followSyncActive, m.followSyncCoalesced,
 		m.followRefusals, m.followFloorLag, m.followReady,
@@ -1039,6 +1170,23 @@ func New() *Metrics {
 		} {
 			m.edgePublicationStages.WithLabelValues(stage, outcome)
 		}
+	}
+	for _, outcome := range []string{EdgeIPNSPeerLookupComplete, EdgeIPNSPeerLookupPartial, EdgeIPNSPeerLookupError} {
+		m.edgeIPNSPeerLookup.WithLabelValues(outcome).Add(0)
+		m.edgeIPNSLookupDuration.WithLabelValues(outcome)
+		m.edgeIPNSHarvestFinished.WithLabelValues(outcome).Add(0)
+		m.edgeIPNSHarvestDuration.WithLabelValues(outcome)
+	}
+	for _, outcome := range []string{
+		EdgeIPNSAckQuorum,
+		EdgeIPNSAckZero,
+		EdgeIPNSAckSubQuorum,
+		EdgeIPNSAckPeerUnderflow,
+		EdgeIPNSAckLookupError,
+		EdgeIPNSAckBudgetError,
+		EdgeIPNSAckValidationError,
+	} {
+		m.edgeIPNSAckPublications.WithLabelValues(outcome).Add(0)
 	}
 	for _, operation := range []string{EdgePublicationOperationPublish, EdgePublicationOperationRestore} {
 		for _, outcome := range []string{
@@ -2027,6 +2175,114 @@ func (m *Metrics) EdgeDHTLookupTermination(stage, reason string, waiting int, ob
 	}
 }
 
+// EdgeIPNSPeerLookup records one bounded live closest-peer lookup.
+func (m *Metrics) EdgeIPNSPeerLookup(
+	outcome string,
+	duration time.Duration,
+	returnedPeers, selectedPeers int,
+) {
+	if m == nil || !validEdgeIPNSPeerLookupOutcome(outcome) || duration < 0 || returnedPeers < 0 ||
+		selectedPeers < 0 || selectedPeers > returnedPeers {
+		return
+	}
+	m.edgeIPNSPeerLookup.WithLabelValues(outcome).Inc()
+	m.edgeIPNSLookupDuration.WithLabelValues(outcome).Observe(duration.Seconds())
+	m.edgeIPNSLookupReturned.Observe(float64(returnedPeers))
+	m.edgeIPNSLookupSelected.Observe(float64(selectedPeers))
+}
+
+func (m *Metrics) EdgeIPNSHarvestStarted() {
+	if m == nil {
+		return
+	}
+	m.edgeIPNSHarvestActive.Set(1)
+	m.edgeIPNSHarvestAge.Set(0)
+}
+
+func (m *Metrics) EdgeIPNSHarvestFinished(outcome string, duration time.Duration, returnedPeers int) {
+	if m == nil || !validEdgeIPNSPeerLookupOutcome(outcome) || duration < 0 || returnedPeers < 0 {
+		return
+	}
+	m.edgeIPNSHarvestActive.Set(0)
+	m.edgeIPNSHarvestAge.Set(0)
+	m.edgeIPNSHarvestFinished.WithLabelValues(outcome).Inc()
+	m.edgeIPNSHarvestDuration.WithLabelValues(outcome).Observe(duration.Seconds())
+	m.edgeIPNSHarvestReturned.Observe(float64(returnedPeers))
+}
+
+func (m *Metrics) EdgeIPNSHarvestAge(age time.Duration) {
+	if m == nil || age < 0 {
+		return
+	}
+	m.edgeIPNSHarvestAge.Set(age.Seconds())
+}
+
+func (m *Metrics) EdgeIPNSHarvestTimeout(age time.Duration) {
+	if m == nil || age < 0 {
+		return
+	}
+	m.edgeIPNSHarvestTimeouts.Inc()
+	m.edgeIPNSHarvestAge.Set(age.Seconds())
+}
+
+func (m *Metrics) EdgeIPNSHarvestBusy(age time.Duration) {
+	if m == nil || age < 0 {
+		return
+	}
+	m.edgeIPNSHarvestBusy.Inc()
+	m.edgeIPNSHarvestAge.Set(age.Seconds())
+}
+
+// EdgeIPNSAcknowledgedPublication records one closed direct fan-out attempt.
+// Attempts are an intent diagnostic; only acknowledged is delivery evidence.
+func (m *Metrics) EdgeIPNSAcknowledgedPublication(
+	outcome string,
+	selected, attempted, acknowledged, quorum int,
+) {
+	if m == nil || !validEdgeIPNSAckOutcome(outcome) || selected < 0 || attempted < 0 ||
+		acknowledged < 0 || acknowledged > attempted ||
+		attempted > selected || quorum < 1 {
+		return
+	}
+	switch outcome {
+	case EdgeIPNSAckQuorum:
+		if acknowledged < quorum {
+			return
+		}
+	case EdgeIPNSAckZero:
+		if acknowledged != 0 || attempted == 0 {
+			return
+		}
+	case EdgeIPNSAckSubQuorum:
+		if acknowledged == 0 || acknowledged >= quorum {
+			return
+		}
+	case EdgeIPNSAckPeerUnderflow:
+		if attempted != 0 || acknowledged != 0 {
+			return
+		}
+	case EdgeIPNSAckLookupError, EdgeIPNSAckValidationError:
+		if selected != 0 || attempted != 0 || acknowledged != 0 {
+			return
+		}
+	case EdgeIPNSAckBudgetError:
+		// Budget exhaustion may occur before lookup, after selection but
+		// before fanout, or while awaiting direct echo acknowledgements.
+	}
+	m.edgeIPNSAckPublications.WithLabelValues(outcome).Inc()
+	m.edgeIPNSAckSelected.Observe(float64(selected))
+	m.edgeIPNSAckAttempts.Add(float64(attempted))
+	m.edgeIPNSAcks.Add(float64(acknowledged))
+	m.edgeIPNSAckFailures.Add(float64(attempted - acknowledged))
+	m.edgeIPNSAckCount.Observe(float64(acknowledged))
+	ratio := 0.0
+	if attempted > 0 {
+		ratio = float64(acknowledged) / float64(attempted)
+	}
+	m.edgeIPNSAckRatio.Observe(ratio)
+	m.edgeIPNSAckQuorum.Set(float64(quorum))
+}
+
 func validOutcome(outcome string) bool {
 	return outcome == OutcomeOK || outcome == OutcomeError
 }
@@ -2086,6 +2342,26 @@ func validEdgeDHTLookupTermination(reason string) bool {
 		EdgeDHTLookupTerminationCancelled,
 		EdgeDHTLookupTerminationStarvation,
 		EdgeDHTLookupTerminationCompleted:
+		return true
+	default:
+		return false
+	}
+}
+
+func validEdgeIPNSPeerLookupOutcome(outcome string) bool {
+	switch outcome {
+	case EdgeIPNSPeerLookupComplete, EdgeIPNSPeerLookupPartial, EdgeIPNSPeerLookupError:
+		return true
+	default:
+		return false
+	}
+}
+
+func validEdgeIPNSAckOutcome(outcome string) bool {
+	switch outcome {
+	case EdgeIPNSAckQuorum, EdgeIPNSAckZero, EdgeIPNSAckSubQuorum,
+		EdgeIPNSAckPeerUnderflow, EdgeIPNSAckLookupError, EdgeIPNSAckBudgetError,
+		EdgeIPNSAckValidationError:
 		return true
 	default:
 		return false
