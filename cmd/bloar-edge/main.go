@@ -25,6 +25,7 @@ import (
 
 	"github.com/ipfs/boxo/blockstore"
 	"github.com/ipfs/boxo/ipns"
+	dhtpb "github.com/libp2p/go-libp2p-kad-dht/pb"
 	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
 
@@ -396,6 +397,17 @@ func serve(ctx context.Context, cfg *config) (retErr error) {
 	defer func() { retErr = errors.Join(retErr, rendezvous.Close()) }()
 
 	name, _ := ipns.NameFromString(cfg.Control.IPNSName)
+	messenger, err := dhtpb.NewProtocolMessenger(router.MessageSender())
+	if err != nil {
+		return fmt.Errorf("building acknowledged IPNS protocol messenger: %w", err)
+	}
+	acknowledgedPublisher, err := p2p.NewAcknowledgedPublisher(p2p.AcknowledgedPublisherConfig{
+		Key: string(name.RoutingKey()), Self: host.ID(), Lookup: router, Sender: messenger,
+		Validator: router.Validator, Observer: p2p.NewAcknowledgedPublicationMetrics(mx),
+	})
+	if err != nil {
+		return fmt.Errorf("building acknowledged IPNS publisher: %w", err)
+	}
 	docKey, _ := hex.DecodeString(cfg.Control.DocumentPublicKey)
 	archiveID, _ := server.ParseArchiveID(cfg.Control.ArchiveID)
 	allowedHeads := make(map[string]publicationedge.HeadPolicy, len(cfg.Control.AllowedHeads))
@@ -407,7 +419,7 @@ func serve(ctx context.Context, cfg *config) (retErr error) {
 	sink, err := publicationedge.NewSink(publicationedge.SinkConfig{
 		Name: name, DocumentPublicKey: ed25519.PublicKey(docKey), Network: cfg.Net,
 		ArchiveID: archiveID, EdgePeer: host.ID(), Documents: docs, Provider: router,
-		Routing: router, Notifier: exchange, Pointers: pointerState, StateFile: cfg.Control.StateFile,
+		Routing: acknowledgedPublisher, Notifier: exchange, Pointers: pointerState, StateFile: cfg.Control.StateFile,
 		MaxDocumentBytes:     cfg.Control.MaxDocumentBytes,
 		TransactionTimeout:   cfg.Control.TransactionTimeout,
 		Metrics:              mx,

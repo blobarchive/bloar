@@ -1180,6 +1180,116 @@ func TestUnfinalizedSnapshotRejectsFullUint64Window(t *testing.T) {
 	}
 }
 
+func TestEdgeIPNSAcknowledgedPublicationMetrics(t *testing.T) {
+	m := metrics.New()
+	m.EdgeIPNSPeerLookup(metrics.EdgeIPNSPeerLookupComplete, 2*time.Second, 20, 20)
+	m.EdgeIPNSPeerLookup(metrics.EdgeIPNSPeerLookupPartial, 5*time.Second, 20, 20)
+	m.EdgeIPNSPeerLookup(metrics.EdgeIPNSPeerLookupError, time.Second, 0, 0)
+	m.EdgeIPNSHarvestStarted()
+	m.EdgeIPNSHarvestTimeout(90 * time.Second)
+	m.EdgeIPNSHarvestBusy(2 * time.Minute)
+	m.EdgeIPNSHarvestFinished(metrics.EdgeIPNSPeerLookupPartial, 95*time.Second, 20)
+	m.EdgeIPNSAcknowledgedPublication(metrics.EdgeIPNSAckQuorum, 20, 20, 8, 8)
+	m.EdgeIPNSAcknowledgedPublication(metrics.EdgeIPNSAckSubQuorum, 20, 20, 7, 8)
+	m.EdgeIPNSAcknowledgedPublication(metrics.EdgeIPNSAckZero, 20, 20, 0, 8)
+
+	body := scrape(t, m)
+	for _, want := range []string{
+		`bloar_edge_ipns_peer_lookup_total{outcome="complete"} 1`,
+		`bloar_edge_ipns_peer_lookup_total{outcome="partial"} 1`,
+		`bloar_edge_ipns_peer_lookup_total{outcome="error"} 1`,
+		`bloar_edge_ipns_peer_lookup_duration_seconds_count{outcome="complete"} 1`,
+		`bloar_edge_ipns_peer_lookup_duration_seconds_count{outcome="partial"} 1`,
+		`bloar_edge_ipns_peer_lookup_returned_peers_count 3`,
+		`bloar_edge_ipns_peer_lookup_selected_peers_count 3`,
+		`bloar_edge_ipns_peer_lookup_harvest_active 0`,
+		`bloar_edge_ipns_peer_lookup_harvest_active_age_seconds 0`,
+		`bloar_edge_ipns_peer_lookup_harvest_completions_total{outcome="partial"} 1`,
+		`bloar_edge_ipns_peer_lookup_harvest_duration_seconds_count{outcome="partial"} 1`,
+		`bloar_edge_ipns_peer_lookup_harvest_returned_peers_count 1`,
+		`bloar_edge_ipns_peer_lookup_harvest_timeouts_total 1`,
+		`bloar_edge_ipns_peer_lookup_harvest_busy_rejections_total 1`,
+		`bloar_edge_ipns_acknowledged_publications_total{outcome="quorum"} 1`,
+		`bloar_edge_ipns_acknowledged_publications_total{outcome="sub_quorum"} 1`,
+		`bloar_edge_ipns_acknowledged_publications_total{outcome="zero_ack"} 1`,
+		`bloar_edge_ipns_acknowledged_publications_total{outcome="lookup_error"} 0`,
+		`bloar_edge_ipns_acknowledged_publication_rpc_attempts_total 60`,
+		`bloar_edge_ipns_acknowledged_publication_validated_acks_total 15`,
+		`bloar_edge_ipns_acknowledged_publication_rpc_failures_total 45`,
+		`bloar_edge_ipns_acknowledged_publication_ack_count_count 3`,
+		`bloar_edge_ipns_acknowledged_publication_ack_count_sum 15`,
+		`bloar_edge_ipns_acknowledged_publication_ack_ratio_count 3`,
+		`bloar_edge_ipns_acknowledged_publication_ack_ratio_sum 0.75`,
+		`bloar_edge_ipns_acknowledged_publication_quorum 8`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("metrics omit %q:\n%s", want, body)
+		}
+	}
+	for _, metric := range []string{
+		"bloar_edge_ipns_peer_lookup_total",
+		"bloar_edge_ipns_peer_lookup_duration_seconds",
+		"bloar_edge_ipns_acknowledged_publications_total",
+	} {
+		assertExactMetricLabels(t, m, metric, "outcome")
+	}
+	for _, metric := range []string{
+		"bloar_edge_ipns_peer_lookup_returned_peers",
+		"bloar_edge_ipns_peer_lookup_selected_peers",
+		"bloar_edge_ipns_peer_lookup_harvest_active",
+		"bloar_edge_ipns_peer_lookup_harvest_active_age_seconds",
+		"bloar_edge_ipns_peer_lookup_harvest_returned_peers",
+		"bloar_edge_ipns_peer_lookup_harvest_timeouts_total",
+		"bloar_edge_ipns_peer_lookup_harvest_busy_rejections_total",
+		"bloar_edge_ipns_acknowledged_publication_selected_peers",
+		"bloar_edge_ipns_acknowledged_publication_rpc_attempts_total",
+		"bloar_edge_ipns_acknowledged_publication_validated_acks_total",
+		"bloar_edge_ipns_acknowledged_publication_rpc_failures_total",
+		"bloar_edge_ipns_acknowledged_publication_ack_count",
+		"bloar_edge_ipns_acknowledged_publication_ack_ratio",
+		"bloar_edge_ipns_acknowledged_publication_quorum",
+	} {
+		assertExactMetricLabels(t, m, metric)
+	}
+	for _, metric := range []string{
+		"bloar_edge_ipns_peer_lookup_harvest_completions_total",
+		"bloar_edge_ipns_peer_lookup_harvest_duration_seconds",
+	} {
+		assertExactMetricLabels(t, m, metric, "outcome")
+	}
+}
+
+func TestEdgeIPNSAcknowledgedPublicationRejectsUnboundedOrInvalidSamples(t *testing.T) {
+	m := metrics.New()
+	m.EdgeIPNSPeerLookup("untrusted-peer-id", time.Second, 10, 10)
+	m.EdgeIPNSPeerLookup(metrics.EdgeIPNSPeerLookupComplete, -time.Second, 10, 10)
+	m.EdgeIPNSAcknowledgedPublication("untrusted-key", 3, 3, 2, 2)
+	m.EdgeIPNSAcknowledgedPublication(metrics.EdgeIPNSAckQuorum, 3, 2, 3, 2)
+	body := scrape(t, m)
+	if strings.Contains(body, "untrusted-peer-id") || strings.Contains(body, "untrusted-key") ||
+		!strings.Contains(body, `bloar_edge_ipns_peer_lookup_total{outcome="complete"} 0`) ||
+		!strings.Contains(body, `bloar_edge_ipns_acknowledged_publications_total{outcome="quorum"} 0`) {
+		t.Fatalf("invalid acknowledged-publication samples escaped validation:\n%s", body)
+	}
+}
+
+func TestFreshRegistryDoesNotMaterializeWriterSegmentSeries(t *testing.T) {
+	body := scrape(t, metrics.New())
+	for _, name := range []string{
+		"bloar_index_segment_encoded_bytes",
+		"bloar_index_segment_rows",
+		"bloar_index_segment_refs",
+		"bloar_index_segment_sealed_encoded_bytes",
+		"bloar_index_segment_sealed_max_encoded_bytes",
+		"bloar_index_apply_encoded_bytes_total",
+		"bloar_index_node_limit_refusals_total",
+	} {
+		if strings.Contains(body, name) {
+			t.Fatalf("fresh non-writer registry materialized writer-only metric %q:\n%s", name, body)
+		}
+	}
+}
+
 // TestDisabledHandlerServesProbesButNoMetrics is what the metrics listener looks
 // like if a caller mounts it without a registry. It is not a configuration
 // bloard produces -- no listener exists when metrics are off -- but Handler

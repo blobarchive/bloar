@@ -43,6 +43,13 @@ type BlockNotifier interface {
 	NotifyNewBlocks(context.Context, ...blocks.Block) error
 }
 
+// RecordPublisher is the only value-routing operation the sink uses. Keeping
+// this seam narrower than routing.ValueStore allows caller-side direct
+// acknowledgement without adding meaningless read methods to the publisher.
+type RecordPublisher interface {
+	PutValue(context.Context, string, []byte, ...routing.Option) error
+}
+
 // SinkConfig pins every authority the public edge is willing to relay. A
 // process that can write the Unix socket still cannot turn the edge into an
 // arbitrary IPNS signer/provider: it has neither private key, and submitted
@@ -55,7 +62,7 @@ type SinkConfig struct {
 	EdgePeer           peer.ID
 	Documents          *p2p.DocBlockstore
 	Provider           p2p.DocumentProvider
-	Routing            routing.ValueStore
+	Routing            RecordPublisher
 	Notifier           BlockNotifier
 	Pointers           PointerPlanner
 	StateFile          string
@@ -94,7 +101,7 @@ type Sink struct {
 	edgePeer             peer.ID
 	docs                 *p2p.DocBlockstore
 	provider             p2p.DocumentProvider
-	routing              routing.ValueStore
+	routing              RecordPublisher
 	notifier             BlockNotifier
 	pointers             PointerPlanner
 	stateFile            string
@@ -709,6 +716,13 @@ func (s *Sink) finishTransaction(ctx context.Context, trace *transactionTrace, e
 		attrs = append(attrs, "routing_table_peers", routingPeers)
 	}
 	if err != nil {
+		var quorumErr *p2p.PublicationQuorumError
+		if errors.As(err, &quorumErr) {
+			attrs = append(attrs,
+				"put_value_validated_acks", quorumErr.Acknowledged,
+				"put_value_ack_quorum", quorumErr.Quorum,
+			)
+		}
 		attrs = append(attrs, "err", err)
 		s.log.Warn("edge publication transaction failed", attrs...)
 		return
