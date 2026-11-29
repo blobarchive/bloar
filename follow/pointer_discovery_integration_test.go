@@ -285,7 +285,7 @@ func (e *unexpectedPointerError) Error() string {
 
 func newPrivatePointerDHT(t *testing.T, host *p2p.Host) *dht.IpfsDHT {
 	t.Helper()
-	routing, err := dht.New(t.Context(), host.Libp2p(), dht.Mode(dht.ModeServer))
+	routing, err := dht.New(host.Libp2p(), dht.Mode(dht.ModeServer))
 	if err != nil {
 		t.Fatalf("new private pointer DHT: %v", err)
 	}

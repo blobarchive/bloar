@@ -24,11 +24,6 @@ import (
 // demonstrates an actual DCUtR simultaneous-open upgrade rather than an
 // ordinary direct dial.
 func TestRelayDCUtRUpgradesLimitedCircuitToDirect(t *testing.T) {
-	// Remove this quarantine after the initialization order is fixed in a tagged
-	// go-libp2p release.
-	if raceDetectorEnabled {
-		t.Skip("go-libp2p v0.48.0 registers its hole-punch network notifiee before directDialTimeout is initialized; keep this end-to-end test in the normal suite until an upstream release fixes that startup race")
-	}
 	router := &simnet.SimpleFirewallRouter{}
 
 	relayOptions, err := RelayOptions(RelayConfig{EnableService: true})

@@ -1,7 +1,6 @@
 package p2p_test
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -217,7 +216,7 @@ func assertAddresses(t *testing.T, profile string, got []ma.Multiaddr, want ...s
 // under test.
 func newTestDHT(t *testing.T, h *p2p.Host) *dht.IpfsDHT {
 	t.Helper()
-	d, err := dht.New(context.Background(), h.Libp2p(), dht.Mode(dht.ModeServer))
+	d, err := dht.New(h.Libp2p(), dht.Mode(dht.ModeServer))
 	if err != nil {
 		t.Fatalf("building DHT: %v", err)
 	}

@@ -112,7 +112,7 @@ type HostConfig struct {
 	// DefaultRelayConfig for every enabled embedded swarm.
 	Relay RelayConfig
 	// Metrics records the observed AutoNAT state. Optional; nil disables libp2p
-	// collectors that honor the metrics option. Libp2p v0.48's AutoNATv2
+	// collectors that honor the metrics option. Libp2p v0.52's AutoNATv2
 	// auxiliary event bus is a bounded process-global exception, and upstream
 	// collector values registered in more than one registry are shared.
 	Metrics *metrics.Metrics

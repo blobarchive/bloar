@@ -70,9 +70,9 @@ type ConnectionManagerConfig struct {
 //
 // The per-peer connection, stream, memory, and file-descriptor ceilings stop
 // one remote peer from consuming the whole system budget. Protocol- and
-// service-level limits retain a deterministic snapshot of libp2p v0.48's
+// service-level limits retain a deterministic snapshot of libp2p v0.52's
 // defaults, while every allocation is still bounded by these system and peer
-// scopes. The pinned per-peer memory and FD defaults are the v0.48 scaled
+// scopes. The pinned per-peer memory and FD defaults are the v0.52 scaled
 // values at Bloar's pinned 512 MiB/1024 FD system baseline; they are not
 // inherited implicitly at runtime.
 type ResourceManagerConfig struct {
@@ -201,7 +201,7 @@ func resourceControlOptions(cfg HostConfig, peers []peer.AddrInfo) ([]libp2p.Opt
 		opts = append(opts, libp2p.DisableMetrics())
 	} else {
 		// Route collectors that honor libp2p's registerer option to the daemon
-		// registry without rewriting prometheus.DefaultRegisterer. In v0.48 the
+		// registry without rewriting prometheus.DefaultRegisterer. In v0.52 the
 		// auxiliary AutoNATv2 host still installs eventbus's fixed five-collector
 		// set in the process default registry; there is no supported option to
 		// redirect it. Those collectors have package-global values, as do the

@@ -94,10 +94,10 @@ type resolvedRelayConfig struct {
 	maxCandidateAge     time.Duration
 }
 
-// RelayOptions validates cfg and translates it to go-libp2p v0.48 host
+// RelayOptions validates cfg and translates it to go-libp2p v0.52 host
 // options. The caller retains ownership of the surrounding host lifecycle.
 //
-// Metrics intentionally do not appear in this API. In v0.48 libp2p injects
+// Metrics intentionally do not appear in this API. In v0.52 libp2p injects
 // relay-service, AutoRelay, and hole-punch tracers from the host's
 // PrometheusRegisterer (and suppresses them with DisableMetrics). This lets
 // NewHost's existing private-registry seam govern these subsystems too,
@@ -225,10 +225,11 @@ func resolveRelayServiceConfig(cfg RelayServiceConfig) (relayv2.Resources, error
 			Duration: circuitDuration,
 			Data:     circuitBytes,
 		},
-		ReservationTTL:         reservationTTL,
-		MaxReservations:        maxReservations,
-		MaxCircuits:            maxCircuits,
-		BufferSize:             bufferSize,
+		ReservationTTL:  reservationTTL,
+		MaxReservations: maxReservations,
+		MaxCircuits:     maxCircuits,
+		BufferSize:      bufferSize,
+		//lint:ignore SA1019 The upstream relay resource still carries this compatibility field; set it explicitly so the resolved per-peer bound stays visible.
 		MaxReservationsPerPeer: 1,
 		MaxReservationsPerIP:   perIP,
 		MaxReservationsPerASN:  perASN,
